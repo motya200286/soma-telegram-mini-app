@@ -92,7 +92,7 @@ function readerHeader() {
 }
 
 function messageView() {
-  return `${topbar()}${readerHeader()}<div class="read-only-banner"><span>◌</span><span>Режим чтения: сообщения остаются непрочитанными в VK.</span></div><section class="message-list">${state.messages.length ? [...state.messages].reverse().map(messageHtml).join("") : `<div class="empty-note">В этой истории пока нет сообщений.</div>`}</section>${state.hasMore ? `<button class="secondary-button full" data-action="more">Загрузить ещё</button>` : ""}${state.error ? `<p class="error-note">${escapeHtml(state.error)}</p>` : ""}`;
+  return `${topbar()}${readerHeader()}<div class="read-only-banner"><span>◌</span><span>Статус прочтения не меняется. Отправка сообщений доступна отдельно.</span></div><section class="message-list">${state.messages.length ? [...state.messages].reverse().map(messageHtml).join("") : `<div class="empty-note">В этой истории пока нет сообщений.</div>`}</section>${state.hasMore ? `<button class="secondary-button full" data-action="more">Загрузить ещё</button>` : ""}<form id="message-form" class="composer"><textarea id="message-input" rows="1" maxlength="4096" placeholder="Написать сообщение…"></textarea><button class="primary-button send-button" type="submit" aria-label="Отправить">↑</button></form>${state.error ? `<p class="error-note">${escapeHtml(state.error)}</p>` : ""}`;
 }
 
 function messageHtml(message) {
@@ -173,6 +173,8 @@ function bindEvents() {
   document.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () => handleAction(button.dataset.action)));
   const search = document.querySelector("#dialog-search");
   if (search) search.addEventListener("input", (event) => { state.query = event.target.value; render(); requestAnimationFrame(() => { const field = document.querySelector("#dialog-search"); field?.focus(); field?.setSelectionRange(state.query.length, state.query.length); }); });
+  const form = document.querySelector("#message-form");
+  if (form) form.addEventListener("submit", async (event) => { event.preventDefault(); await handleAction("send"); });
 }
 
 async function handleAction(action) {
@@ -182,6 +184,17 @@ async function handleAction(action) {
   if (action === "back") { state.activePeerId = null; state.messages = []; state.error = ""; render(); return; }
   if (action === "refresh") { state.error = ""; state.loading = true; render(); try { await loadMessages(false); } catch (error) { state.error = error.message; } state.loading = false; render(); return; }
   if (action === "more") { state.loading = true; render(); try { await loadMessages(true); } catch (error) { state.error = error.message; } state.loading = false; render(); }
+  if (action === "send") {
+    const input = document.querySelector("#message-input");
+    const message = input?.value.trim() || "";
+    if (!message) return;
+    state.loading = true; state.error = ""; render();
+    try {
+      await vk("messages.send", { peer_id: state.activePeerId, message, random_id: Date.now() });
+      await loadMessages(false);
+    } catch (error) { state.error = error.message; }
+    state.loading = false; render();
+  }
 }
 
 render();
