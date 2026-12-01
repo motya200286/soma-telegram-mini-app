@@ -1,168 +1,187 @@
-const STORAGE_KEY = "soma-demo-booking";
-
-const services = [
-  { id: "restore", name: "Восстановление", description: "Мягкая работа с мышцами и дыханием", duration: "60 мин", price: 3200 },
-  { id: "balance", name: "Баланс тела", description: "Глубокий массаж для перезагрузки", duration: "90 мин", price: 4600 },
-  { id: "anti-stress", name: "Антистресс", description: "Точечная терапия для спокойствия", duration: "45 мин", price: 2700 },
-];
-
-const masters = [
-  { id: "alina", name: "Алина М.", initials: "АМ", specialty: "Мягкая терапия" },
-  { id: "ilya", name: "Илья Р.", initials: "ИР", specialty: "Спортивный массаж" },
-  { id: "nika", name: "Ника С.", initials: "НС", specialty: "Lomi lomi" },
-];
-
-const timeSlots = ["10:00", "11:30", "13:00", "15:30", "17:00", "19:00"];
-const busySlots = ["13:00"];
-const dates = Array.from({ length: 7 }, (_, index) => {
-  const date = new Date();
-  date.setHours(12, 0, 0, 0);
-  date.setDate(date.getDate() + index + 1);
-  return date;
-});
-
-const formatMoney = (value) => `${value.toLocaleString("ru-RU")} ₽`;
-const isoDate = (date) => date.toISOString().slice(0, 10);
-const dateFromIso = (value) => new Date(`${value}T12:00:00`);
-const dateLabel = (date) => new Intl.DateTimeFormat("ru-RU", { weekday: "short", day: "numeric", month: "short" }).format(date).replace(".", "");
-const longDateLabel = (value) => new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long" }).format(dateFromIso(value));
-const capitalize = (value) => value.charAt(0).toUpperCase() + value.slice(1);
-
-const storedBooking = (() => {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"); } catch { return null; }
-})();
+const VK_API = "https://api.vk.com/method";
+const VK_VERSION = "5.199";
+const TOKEN_KEY = "vk-reader-token";
+const PAGE_SIZE = 50;
 
 const state = {
-  screen: "home",
-  step: 1,
-  serviceId: storedBooking?.serviceId || services[0].id,
-  masterId: storedBooking?.masterId || masters[0].id,
-  date: storedBooking?.date || isoDate(dates[0]),
-  time: storedBooking?.time || "11:30",
-  clientName: storedBooking?.clientName || "",
+  token: sessionStorage.getItem(TOKEN_KEY) || "",
+  connected: false,
+  loading: false,
+  error: "",
+  conversations: [],
+  profiles: {},
+  groups: {},
+  activePeerId: null,
+  activeTitle: "",
+  messages: [],
+  nextOffset: 0,
+  hasMore: false,
+  query: "",
+  search: "",
 };
 
 const app = document.querySelector("#app");
 const tg = window.Telegram?.WebApp;
-if (tg) {
-  tg.ready();
-  tg.expand();
-  tg.MainButton?.hide();
-  tg.BackButton?.onClick(() => {
-    if (state.screen === "booking" && state.step > 1) { state.step -= 1; render(); }
-    else if (state.screen !== "home") { state.screen = "home"; render(); }
-  });
+if (tg) { tg.ready(); tg.expand(); tg.MainButton?.hide(); }
+
+const escapeHtml = (value = "") => String(value)
+  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+const formatDate = (unix) => unix ? new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(unix * 1000)) : "";
+const formatBytes = (bytes = 0) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} КБ` : `${(bytes / 1024 / 1024).toFixed(1)} МБ`;
+const safeUrl = (url = "") => /^https?:\/\//i.test(url) ? url : "#";
+
+function apiError(error) {
+  const code = error?.error_code ? ` (${error.error_code})` : "";
+  return `${error?.error_msg || "VK API вернул ошибку"}${code}`;
 }
 
-function selectedService() { return services.find((item) => item.id === state.serviceId) || services[0]; }
-function selectedMaster() { return masters.find((item) => item.id === state.masterId) || masters[0]; }
+async function vk(method, params = {}) {
+  if (!state.token) throw new Error("Вставьте VK access token.");
+  const body = new URLSearchParams({ ...params, access_token: state.token, v: VK_VERSION });
+  const response = await fetch(`${VK_API}/${method}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body });
+  if (!response.ok) throw new Error(`Сеть: HTTP ${response.status}`);
+  const data = await response.json();
+  if (data.error) throw new Error(apiError(data.error));
+  return data.response;
+}
 
 function topbar() {
-  return `<header class="topbar"><a class="brand" href="#" data-action="home" aria-label="На главную SOMA"><span class="brand-mark">so</span><span class="brand-name">SOMA</span></a><span class="status-pill"><i class="status-dot"></i>запись онлайн</span></header>`;
+  return `<header class="topbar"><div class="brand"><span class="brand-mark">VK</span><span><strong>VK Reader</strong><small>личные сообщения</small></span></div><span class="status-pill"><i class="status-dot"></i>${state.connected ? "подключено" : "локальный режим"}</span></header>`;
 }
 
-function homeView() {
-  const service = selectedService();
-  return `${topbar()}
-    <section class="hero">
-      <div class="hero-content">
-        <p class="eyebrow">пространство тишины</p>
-        <h1>Тело помнит,<br />как отдыхать.</h1>
-        <p>Выберите свой ритм. Мы позаботимся о том, чтобы вы вернулись к себе.</p>
-      </div>
-      <div class="hero-orbit" aria-hidden="true">✦</div>
-    </section>
-    <div class="stats-strip" aria-label="Преимущества SOMA">
-      <div class="stat"><strong>7</strong><span>лет заботы</span></div>
-      <div class="stat"><strong>4.9</strong><span>рейтинг гостей</span></div>
-      <div class="stat"><strong>∞</strong><span>спокойствия</span></div>
-    </div>
-    <section class="section">
-      <div class="section-heading"><h2>Выберите состояние</h2><span>01 / 02</span></div>
-      <div class="service-list">${services.map((item) => `<button class="service-card ${item.id === service.id ? "selected" : ""}" data-service="${item.id}">
-        <span><h3>${item.name}</h3><p>${item.description}</p></span>
-        <span class="service-meta"><span class="service-price">${formatMoney(item.price)}</span><span class="service-duration">${item.duration}</span><span class="card-arrow">↗</span></span>
-      </button>`).join("")}</div>
-    </section>
-    <section class="section">
-      <div class="section-heading"><h2>Ваши проводники</h2><span>02 / 02</span></div>
-      <div class="master-row">${masters.map((item) => `<button class="master-card ${item.id === state.masterId ? "selected" : ""}" data-master="${item.id}">
-        <span class="master-avatar">${item.initials}</span><h3>${item.name}</h3><p>${item.specialty}</p>
-      </button>`).join("")}</div>
-    </section>
-    <nav class="bottom-nav" aria-label="Действия">
-      <span class="nav-copy"><strong>${service.name}</strong>${service.duration} · ${formatMoney(service.price)}</span>
-      <button class="primary-button" data-action="start-booking">Записаться <span>→</span></button>
-    </nav>`;
+function loginView() {
+  return `${topbar()}<section class="hero hero-login"><div class="hero-orbit" aria-hidden="true">↗</div><p class="eyebrow">read only · без отметки о прочтении</p><h1>Ваши диалоги<br />остаются непрочитанными.</h1><p>Вставьте пользовательский VK access token с правом <code>messages</code>. Токен используется только в этом браузере и не сохраняется в GitHub.</p></section><section class="panel login-panel"><label class="field-label" for="vk-token">VK access token</label><div class="token-row"><input class="text-input" id="vk-token" type="password" autocomplete="off" spellcheck="false" placeholder="vk1.a...." value="${escapeHtml(state.token)}" /><button class="icon-button" data-action="toggle-token" aria-label="Показать токен">◉</button></div><div class="privacy-note"><span>●</span><span>Токен хранится только до закрытия вкладки. Приложение не вызывает <code>messages.markAsRead</code>, отправку, удаление или изменение сообщений.</span></div><button class="primary-button full" data-action="connect">Загрузить диалоги <span>→</span></button>${state.error ? `<p class="error-note">${escapeHtml(state.error)}</p>` : ""}</section><section class="info-grid"><div><strong>0</strong><span>изменений</span></div><div><strong>∞</strong><span>истории</span></div><div><strong>50</strong><span>диалогов за раз</span></div></section>`;
 }
 
-function bookingHeader() {
-  return `<header class="booking-header"><button class="back-button" data-action="back" aria-label="Назад">‹</button><div class="booking-title"><h1>Новая запись</h1><p>Несколько спокойных шагов до встречи</p></div></header>
-    <div class="stepper" aria-label="Шаг ${state.step} из 3"><span class="step-dot ${state.step >= 1 ? "active" : ""}"></span><span class="step-dot ${state.step >= 2 ? "active" : ""}"></span><span class="step-dot ${state.step >= 3 ? "active" : ""}"></span><span class="step-label">шаг ${state.step} из 3</span></div>`;
+function displayName(peerId) {
+  const id = Number(peerId);
+  if (id < 0) return state.groups[Math.abs(id)]?.name || `Сообщество ${Math.abs(id)}`;
+  const profile = state.profiles[id];
+  return profile ? `${profile.first_name} ${profile.last_name}`.trim() : `Пользователь ${id}`;
+}
+function avatar(peerId) {
+  const id = Number(peerId);
+  return id < 0 ? state.groups[Math.abs(id)]?.photo_100 : state.profiles[id]?.photo_100;
+}
+function peerInitials(peerId) { return displayName(peerId).split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase(); }
+
+function avatarHtml(peerId, size = "") {
+  const image = avatar(peerId);
+  return image ? `<img class="avatar ${size}" src="${safeUrl(image)}" alt="" />` : `<span class="avatar ${size}">${escapeHtml(peerInitials(peerId))}</span>`;
 }
 
-function stepOne() {
-  return `${bookingHeader()}<section class="booking-block"><h2>Что выбираем?</h2><p>Можно изменить выбор в любой момент.</p><div class="option-list">${services.map((item) => `<button class="option-row ${item.id === state.serviceId ? "selected" : ""}" data-service="${item.id}"><span class="option-main"><strong>${item.name}</strong><span>${item.duration} · ${item.description}</span></span><span class="option-price">${formatMoney(item.price)}</span><span class="check">✓</span></button>`).join("")}</div></section>
-    <section class="booking-block"><h2>Кто будет рядом?</h2><div class="option-list">${masters.map((item) => `<button class="option-row ${item.id === state.masterId ? "selected" : ""}" data-master="${item.id}"><span class="master-avatar">${item.initials}</span><span class="option-main"><strong>${item.name}</strong><span>${item.specialty}</span></span><span class="check">✓</span></button>`).join("")}</div></section>
-    <div class="action-row"><button class="primary-button" data-action="next">Выбрать время <span>→</span></button></div>`;
+function conversationsView() {
+  const shown = state.conversations.filter((item) => {
+    const title = displayName(item.conversation.peer.id).toLowerCase();
+    return !state.query || title.includes(state.query.toLowerCase()) || (item.last_message?.text || "").toLowerCase().includes(state.query.toLowerCase());
+  });
+  return `${topbar()}<section class="reader-head"><div><p class="eyebrow">inbox</p><h1>Диалоги</h1><p class="muted">Нажатие не меняет статус прочтения в VK.</p></div><button class="secondary-button compact" data-action="logout">Очистить токен</button></section><div class="search-wrap"><span>⌕</span><input id="dialog-search" type="search" placeholder="Поиск по диалогам" value="${escapeHtml(state.query)}" /></div><section class="conversation-list">${shown.length ? shown.map(conversationCard).join("") : `<div class="empty-note">Ничего не найдено.</div>`}</section>${state.error ? `<p class="error-note">${escapeHtml(state.error)}</p>` : ""}`;
 }
 
-function stepTwo() {
-  return `${bookingHeader()}<section class="booking-block"><h2>Когда вам удобно?</h2><p>Показываем свободные окна на ближайшие дни.</p><div class="date-grid">${dates.map((date) => `<button class="date-option ${isoDate(date) === state.date ? "selected" : ""}" data-date="${isoDate(date)}"><small>${dateLabel(date).split(" ")[0]}</small><strong>${date.getDate()}</strong></button>`).join("")}</div></section>
-    <section class="booking-block"><h2>Свободное время</h2><div class="time-grid">${timeSlots.map((time) => `<button class="time-option ${time === state.time ? "selected" : ""} ${busySlots.includes(time) ? "busy" : ""}" data-time="${time}" ${busySlots.includes(time) ? "disabled" : ""}>${time}</button>`).join("")}</div></section>
-    <div class="action-row"><button class="secondary-button" data-action="back">Назад</button><button class="primary-button" data-action="next">Проверить запись <span>→</span></button></div>`;
+function conversationCard(item) {
+  const conversation = item.conversation;
+  const peerId = conversation.peer.id;
+  const last = item.last_message || {};
+  const unread = conversation.unread_count || 0;
+  return `<button class="conversation-card" data-peer="${peerId}" data-title="${escapeHtml(displayName(peerId))}">${avatarHtml(peerId)}<span class="conversation-copy"><strong>${escapeHtml(displayName(peerId))}</strong><span>${escapeHtml(last.text || attachmentSummary(last) || "Вложение")}</span></span><span class="conversation-meta"><small>${formatDate(last.date)}</small>${unread ? `<b>${unread}</b>` : ""}</span></button>`;
 }
 
-function stepThree() {
-  const service = selectedService();
-  const master = selectedMaster();
-  return `${bookingHeader()}<section class="booking-block"><h2>Проверьте детали</h2><p>Осталось оставить имя — и место за вами.</p><div class="summary-card"><p class="summary-kicker">ваш ритуал</p><div class="summary-line"><span>Услуга</span><strong>${service.name}</strong></div><div class="summary-line"><span>Специалист</span><strong>${master.name}</strong></div><div class="summary-line"><span>Дата</span><strong>${capitalize(longDateLabel(state.date))}</strong></div><div class="summary-line"><span>Время</span><strong>${state.time}</strong></div><div class="summary-total"><span>К оплате в салоне</span><strong>${formatMoney(service.price)}</strong></div></div><label class="field-label" for="client-name">Как к вам обращаться?</label><input class="text-input" id="client-name" type="text" maxlength="40" placeholder="Ваше имя" value="${state.clientName}" /></section><div class="action-row"><button class="secondary-button" data-action="back">Назад</button><button class="primary-button" data-action="confirm">Подтвердить <span>✓</span></button></div>`;
+function readerHeader() {
+  return `<header class="reader-head chat-head"><button class="back-button" data-action="back">‹</button><div>${avatarHtml(state.activePeerId, "small")}<span><h1>${escapeHtml(state.activeTitle)}</h1><p>история без изменения статуса</p></span></div><button class="secondary-button compact" data-action="refresh">Обновить</button></header>`;
 }
 
-function successView() {
-  const booking = storedBooking || { ...state };
-  const service = services.find((item) => item.id === booking.serviceId) || selectedService();
-  const master = masters.find((item) => item.id === booking.masterId) || selectedMaster();
-  return `<section class="success-screen"><div class="success-icon">✓</div><h1>Место за вами</h1><p>Ждём вас в SOMA. За день до визита мы напомним о встрече.</p><div class="success-details"><div><span>Услуга</span><strong>${service.name}</strong></div><div><span>Специалист</span><strong>${master.name}</strong></div><div><span>Дата и время</span><strong>${capitalize(longDateLabel(booking.date))}, ${booking.time}</strong></div></div><div class="success-actions"><button class="primary-button" data-action="share">Поделиться записью <span>↗</span></button><button class="secondary-button" data-action="home">Вернуться на главную</button></div></section>`;
+function messageView() {
+  return `${topbar()}${readerHeader()}<div class="read-only-banner"><span>◌</span><span>Режим чтения: сообщения остаются непрочитанными в VK.</span></div><section class="message-list">${state.messages.length ? [...state.messages].reverse().map(messageHtml).join("") : `<div class="empty-note">В этой истории пока нет сообщений.</div>`}</section>${state.hasMore ? `<button class="secondary-button full" data-action="more">Загрузить ещё</button>` : ""}${state.error ? `<p class="error-note">${escapeHtml(state.error)}</p>` : ""}`;
+}
+
+function messageHtml(message) {
+  const outgoing = message.out === 1;
+  return `<article class="message ${outgoing ? "outgoing" : ""}"><div class="message-bubble">${message.text ? `<p class="message-text">${linkify(message.text)}</p>` : ""}${renderAttachments(message.attachments || [])}<footer>${formatDate(message.date)}${message.edited ? " · изменено" : ""}</footer></div></article>`;
+}
+
+function linkify(text) {
+  const escaped = escapeHtml(text);
+  return escaped.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>').replace(/\n/g, "<br />");
+}
+
+function attachmentSummary(message) { return (message.attachments || []).map((attachment) => attachment.type).join(", "); }
+function renderAttachments(attachments) { return attachments.map(renderAttachment).join(""); }
+
+function renderAttachment(attachment) {
+  const type = attachment.type;
+  const item = attachment[type] || {};
+  if (type === "photo") {
+    const source = [...(item.sizes || [])].sort((a, b) => (b.width * b.height) - (a.width * a.height))[0];
+    return source ? `<a class="attachment photo-attachment" href="${safeUrl(source.url)}" target="_blank" rel="noopener noreferrer"><img src="${safeUrl(source.url)}" alt="Фото" loading="lazy" /><span>Открыть фото ↗</span></a>` : "";
+  }
+  if (type === "video") return `<a class="attachment media-card" href="${safeUrl(item.player || `https://vk.com/video${item.owner_id}_${item.id}`)}" target="_blank" rel="noopener noreferrer"><span class="media-icon">▶</span><span><strong>${escapeHtml(item.title || "Видео VK")}</strong><small>${item.duration ? `${Math.floor(item.duration / 60)}:${String(item.duration % 60).padStart(2, "0")} · открыть в VK` : "Открыть видео в VK"}</small></span><b>↗</b></a>`;
+  if (type === "audio_message") return `<div class="attachment voice-card"><span class="media-icon">◉</span><span><strong>Голосовое сообщение</strong><small>${item.duration ? `${item.duration} сек.` : "аудио"}</small></span>${item.link_ogg ? `<audio controls preload="none" src="${safeUrl(item.link_ogg)}"></audio>` : item.link_mp3 ? `<audio controls preload="none" src="${safeUrl(item.link_mp3)}"></audio>` : `<em>Ссылка недоступна</em>`}</div>`;
+  if (type === "audio") return `<div class="attachment voice-card"><span class="media-icon">♫</span><span><strong>${escapeHtml(item.artist || "Аудиозапись")}</strong><small>${escapeHtml(item.title || "")}</small></span>${item.url ? `<audio controls preload="none" src="${safeUrl(item.url)}"></audio>` : ""}</div>`;
+  if (type === "doc") return `<a class="attachment media-card" href="${safeUrl(item.url)}" target="_blank" rel="noopener noreferrer"><span class="media-icon">▣</span><span><strong>${escapeHtml(item.title || "Документ")}</strong><small>${escapeHtml(item.ext || "file")} · ${formatBytes(item.size)}</small></span><b>↗</b></a>`;
+  if (type === "link") return `<a class="attachment media-card" href="${safeUrl(item.url)}" target="_blank" rel="noopener noreferrer"><span class="media-icon">↗</span><span><strong>${escapeHtml(item.title || item.caption || "Ссылка")}</strong><small>${escapeHtml(item.description || item.url || "Открыть ссылку")}</small></span><b>↗</b></a>`;
+  if (["wall", "market", "poll", "sticker", "gift", "article", "graffiti", "story", "podcast", "call", "donut"].includes(type)) return `<div class="attachment media-card"><span class="media-icon">${type === "sticker" ? "☺" : "◈"}</span><span><strong>${escapeHtml(typeLabel(type))}</strong><small>${escapeHtml(item.text || item.title || "Вложение VK")}</small></span></div>`;
+  return `<div class="attachment media-card"><span class="media-icon">◇</span><span><strong>${escapeHtml(typeLabel(type))}</strong><small>Вложение VK</small></span></div>`;
+}
+
+function typeLabel(type) { return ({ wall: "Запись со стены", market: "Товар", poll: "Опрос", sticker: "Стикер", gift: "Подарок", article: "Статья", graffiti: "Граффити", story: "История", podcast: "Подкаст", call: "Звонок", donut: "Донат" })[type] || type; }
+
+async function connect() {
+  const input = document.querySelector("#vk-token");
+  state.token = input?.value.trim() || "";
+  state.error = "";
+  if (!state.token) { state.error = "Вставьте токен."; render(); return; }
+  state.loading = true; render();
+  try {
+    await loadConversations();
+    sessionStorage.setItem(TOKEN_KEY, state.token);
+    state.connected = true;
+  } catch (error) { state.error = error.message; }
+  state.loading = false; render();
+}
+
+async function loadConversations() {
+  const data = await vk("messages.getConversations", { count: PAGE_SIZE, extended: 1, filter: "all" });
+  state.conversations = data.items || [];
+  state.profiles = Object.fromEntries((data.profiles || []).map((profile) => [profile.id, profile]));
+  state.groups = Object.fromEntries((data.groups || []).map((group) => [group.id, group]));
+}
+
+async function openConversation(peerId, title) {
+  state.activePeerId = Number(peerId); state.activeTitle = title; state.error = ""; state.loading = true; state.messages = []; state.nextOffset = 0; render();
+  try { await loadMessages(false); } catch (error) { state.error = error.message; }
+  state.loading = false; render();
+}
+async function loadMessages(append) {
+  const data = await vk("messages.getHistory", { peer_id: state.activePeerId, count: PAGE_SIZE, offset: state.nextOffset, rev: 0 });
+  state.messages = append ? [...state.messages, ...(data.items || [])] : (data.items || []);
+  state.nextOffset += (data.items || []).length;
+  state.hasMore = state.nextOffset < (data.count || 0);
 }
 
 function render() {
-  app.className = `app-shell ${state.screen === "booking" ? "booking-mode" : ""}`;
-  if (state.screen === "home") app.innerHTML = homeView();
-  if (state.screen === "booking") app.innerHTML = state.step === 1 ? stepOne() : state.step === 2 ? stepTwo() : stepThree();
-  if (state.screen === "success") app.innerHTML = successView();
+  app.className = `app-shell ${state.activePeerId ? "chat-mode" : ""}`;
+  if (state.loading) { app.innerHTML = `${topbar()}<section class="loading"><span class="loader"></span><p>Загружаю без изменения статуса…</p></section>`; return; }
+  if (!state.token || !state.connected) app.innerHTML = loginView();
+  else if (state.activePeerId !== null) app.innerHTML = messageView();
+  else app.innerHTML = conversationsView();
   bindEvents();
 }
 
 function bindEvents() {
-  document.querySelectorAll("[data-service]").forEach((button) => button.addEventListener("click", () => { state.serviceId = button.dataset.service; render(); }));
-  document.querySelectorAll("[data-master]").forEach((button) => button.addEventListener("click", () => { state.masterId = button.dataset.master; render(); }));
-  document.querySelectorAll("[data-date]").forEach((button) => button.addEventListener("click", () => { state.date = button.dataset.date; render(); }));
-  document.querySelectorAll("[data-time]").forEach((button) => button.addEventListener("click", () => { state.time = button.dataset.time; render(); }));
+  document.querySelectorAll("[data-peer]").forEach((button) => button.addEventListener("click", () => openConversation(button.dataset.peer, button.dataset.title)));
   document.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () => handleAction(button.dataset.action)));
-  const input = document.querySelector("#client-name");
-  if (input) input.addEventListener("input", (event) => { state.clientName = event.target.value; });
+  const search = document.querySelector("#dialog-search");
+  if (search) search.addEventListener("input", (event) => { state.query = event.target.value; render(); requestAnimationFrame(() => { const field = document.querySelector("#dialog-search"); field?.focus(); field?.setSelectionRange(state.query.length, state.query.length); }); });
 }
 
-function handleAction(action) {
-  if (action === "home") { state.screen = "home"; state.step = 1; render(); return; }
-  if (action === "start-booking") { state.screen = "booking"; state.step = 1; render(); return; }
-  if (action === "back") { if (state.step > 1) state.step -= 1; else state.screen = "home"; render(); return; }
-  if (action === "next") { if (state.step < 3) state.step += 1; render(); return; }
-  if (action === "confirm") {
-    const input = document.querySelector("#client-name");
-    state.clientName = input?.value.trim() || "Гость";
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state }));
-    state.screen = "success";
-    render();
-    return;
-  }
-  if (action === "share") {
-    const text = `Моя запись в SOMA: ${capitalize(longDateLabel(state.date))}, ${state.time}.`;
-    if (navigator.share) navigator.share({ title: "Запись в SOMA", text }).catch(() => {});
-    else if (tg?.showPopup) tg.showPopup({ title: "Запись сохранена", message: text, buttons: [{ type: "ok" }] });
-    else alert(text);
-  }
+async function handleAction(action) {
+  if (action === "toggle-token") { const input = document.querySelector("#vk-token"); if (input) input.type = input.type === "password" ? "text" : "password"; return; }
+  if (action === "connect") { await connect(); return; }
+  if (action === "logout") { sessionStorage.removeItem(TOKEN_KEY); Object.assign(state, { token: "", connected: false, conversations: [], messages: [], activePeerId: null, error: "" }); render(); return; }
+  if (action === "back") { state.activePeerId = null; state.messages = []; state.error = ""; render(); return; }
+  if (action === "refresh") { state.error = ""; state.loading = true; render(); try { await loadMessages(false); } catch (error) { state.error = error.message; } state.loading = false; render(); return; }
+  if (action === "more") { state.loading = true; render(); try { await loadMessages(true); } catch (error) { state.error = error.message; } state.loading = false; render(); }
 }
 
 render();
