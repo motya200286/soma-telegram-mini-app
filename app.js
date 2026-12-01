@@ -39,7 +39,7 @@ function apiError(error) {
 async function vk(method, params = {}) {
   if (!state.token) throw new Error("Вставьте VK access token.");
   const body = new URLSearchParams({ ...params, access_token: state.token, v: VK_VERSION });
-  const response = await fetch(`${VK_API}/${method}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" }, body });
+  const response = await fetch(`${VK_API}/${method}?${body.toString()}`, { method: "GET", mode: "cors", cache: "no-store" });
   if (!response.ok) throw new Error(`Сеть: HTTP ${response.status}`);
   const data = await response.json();
   if (data.error) throw new Error(apiError(data.error));
