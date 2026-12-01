@@ -38,12 +38,25 @@ function apiError(error) {
 
 async function vk(method, params = {}) {
   if (!state.token) throw new Error("Вставьте VK access token.");
-  const body = new URLSearchParams({ ...params, access_token: state.token, v: VK_VERSION });
-  const response = await fetch(`${VK_API}/${method}?${body.toString()}`, { method: "GET", mode: "cors", cache: "no-store" });
-  if (!response.ok) throw new Error(`Сеть: HTTP ${response.status}`);
-  const data = await response.json();
-  if (data.error) throw new Error(apiError(data.error));
-  return data.response;
+  return new Promise((resolve, reject) => {
+    const callbackName = `__vkReader_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const query = new URLSearchParams({ ...params, access_token: state.token, v: VK_VERSION, callback: callbackName });
+    const script = document.createElement("script");
+    let settled = false;
+    const finish = (handler, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      delete window[callbackName];
+      script.remove();
+      handler(value);
+    };
+    const timeout = setTimeout(() => finish(reject, new Error("VK API не ответил за 15 секунд. Проверьте токен и доступ к api.vk.com.")), 15000);
+    window[callbackName] = (data) => data?.error ? finish(reject, new Error(apiError(data.error))) : finish(resolve, data?.response);
+    script.onerror = () => finish(reject, new Error("VK API недоступен из браузера. Проверьте интернет, токен и блокировщики запросов."));
+    script.src = `${VK_API}/${method}?${query.toString()}`;
+    document.head.appendChild(script);
+  });
 }
 
 function topbar() {
